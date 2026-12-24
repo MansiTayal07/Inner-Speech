@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Can EEG tell which word you’re thinking?</title>
+<meta name="claude:search" content="A write-up of an EEG machine-learning project that tried to decode four imagined words (up, down, left, right) during inner speech. It shows the trial timeline, the analysis pipeline, a results chart with chance levels and permutation tests, and an interactive random-guessing simulation. It reads like a lab notebook for an honest null result.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#eef1f4;--ink:#12202b;--muted:#55636f;--line:#c9d2da;--accent:#2a4fd6;--warn:#b4570a;--bar:#7d8b97}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f161c;--ink:#e6edf2;--muted:#94a3af;--line:#2a3640;--accent:#7c9bff;--warn:#f0a04b;--bar:#62727f}}
+:root[data-theme="dark"]{--bg:#0f161c;--ink:#e6edf2;--muted:#94a3af;--line:#2a3640;--accent:#7c9bff;--warn:#f0a04b;--bar:#62727f}
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:740px;margin:0 auto;padding:36px 18px 64px}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:700;line-height:1.2}
+h1{font-size:clamp(1.9rem,6vw,2.7rem);margin:0 0 .35em}
+h2{font-size:1.4rem;margin:0 0 .3em}
+section{border-top:1px solid var(--line);padding-top:26px;margin-top:38px}
+p{margin:.55em 0;max-width:68ch}
+.lead{font-size:1.1rem;color:var(--muted)}
+.muted{color:var(--muted)}
+.tl{display:flex;height:46px;border:1px solid var(--line);margin-top:18px}
+.tl i{display:block;height:100%}
+.ticks{position:relative;height:20px;margin-top:4px;font-size:.78rem;color:var(--muted)}
+.ticks span{position:absolute;transform:translateX(-50%)}
+.ticks span:first-child{transform:none}
+.ticks span:last-child{transform:translateX(-100%)}
+.win{position:relative;height:34px}
+.win b{position:absolute;left:33.33%;width:44.44%;top:0;height:10px;border:2px solid var(--accent);border-top:none}
+.win em{position:absolute;left:33.33%;width:44.44%;top:14px;text-align:center;font-size:.82rem;color:var(--accent);font-style:normal}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.88rem;margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:11px;height:11px;margin-right:6px;background:var(--c);border:1px solid var(--line)}
+.steps{display:flex;flex-wrap:wrap;margin:16px 0 0;padding:0;list-style:none;border:1px solid var(--line)}
+.steps li{flex:1 1 130px;padding:10px 12px;font-size:.9rem;border-right:1px solid var(--line)}
+.steps li:last-child{border-right:none}
+.steps b{display:block;color:var(--accent)}
+.row{display:block;width:100%;text-align:left;background:none;color:inherit;font:inherit;border:none;border-bottom:1px solid var(--line);padding:12px 4px;cursor:pointer}
+.row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.top{display:flex;justify-content:space-between;gap:10px}
+.track{position:relative;height:12px;background:var(--line);margin-top:8px}
+.fill{position:absolute;left:0;top:0;bottom:0;background:var(--bar)}
+.fill.good{background:var(--accent)}
+.chance{position:absolute;top:-5px;bottom:-5px;border-left:2px dashed var(--warn)}
+#detail{margin-top:14px;padding:12px 14px;border-left:3px solid var(--accent);min-height:5.5em}
+#detail p{margin:.25em 0}
+button.go{font:inherit;color:var(--ink);background:none;border:1px solid var(--ink);padding:6px 14px;cursor:pointer}
+button.go:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{display:block;width:100%;height:auto;margin-top:12px}
+svg .bar{fill:var(--bar)}
+ul{padding-left:1.2em;max-width:68ch}
+li{margin:.35em 0}
+footer{margin-top:44px;font-size:.88rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Can EEG tell which word you’re thinking?</h1>
+<p class="lead">A student project on one person’s brain recordings. The honest answer so far: not with simple methods, and here is how we know.</p>
+<p class="muted">Data: Inner Speech Dataset (Nieto et al., 2022), participant 1, 200 inner-speech trials, four words: up, down, right, left.</p>
+
+<section>
+<h2>What happens in one trial</h2>
+<p>Each trial lasts 4.5 seconds. The person sees an arrow, then silently repeats the matching word in their head. We only analyse the part where they are thinking.</p>
+<div class="tl" role="img" aria-label="Trial timeline: dot 0 to 0.5 s, arrow 0.5 to 1 s, thinking 1 to 3.5 s, rest 3.5 to 4.5 s. Analysis window 1.5 to 3.5 s.">
+<i style="width:11.11%;background:var(--line)"></i><i style="width:11.11%;background:#d8a24a"></i><i style="width:55.56%;background:var(--accent);opacity:.55"></i><i style="width:22.22%;background:var(--line)"></i>
+</div>
+<div class="ticks"><span style="left:0">0 s</span><span style="left:11.11%">0.5</span><span style="left:22.22%">1.0</span><span style="left:33.33%">1.5</span><span style="left:77.78%">3.5</span><span style="left:100%">4.5 s</span></div>
+<div class="win"><b></b><em>analysis window</em></div>
+<div class="legend"><span style="--c:var(--line)">dot, then rest</span><span style="--c:#d8a24a">arrow on screen</span><span style="--c:var(--accent)">thinking the word</span></div>
+<p class="muted">The saved files start half a second early, so the window is 1.0–3.0 s in file time. It was fixed from the dataset paper before looking at any result.</p>
+</section>
+
+<section>
+<h2>From signal to prediction</h2>
+<ol class="steps">
+<li><b>EEG trial</b>128 sensors on the scalp</li>
+<li><b>Crop</b>keep the 2 s thinking window</li>
+<li><b>Band power</b>4 frequency bands × 128 sensors = 512 numbers</li>
+<li><b>Classifier</b>logistic regression picks one of four words</li>
+<li><b>Test</b>held-out data and shuffled labels</li>
+</ol>
+</section>
+
+<section>
+<h2>Results</h2>
+<p>Tap a row for details. The dashed line is what random guessing scores.</p>
+<div id="rows"></div>
+<div id="detail" aria-live="polite"></div>
+</section>
+
+<section>
+<h2>What chance looks like</h2>
+<p>With only 200 trials, even a coin-flipping classifier scores above or below 25% by luck. This simulation lets 2,000 random guessers each label 200 trials. It is a simplified picture, not your exact test.</p>
+<svg id="hist" viewBox="0 0 600 150" role="img" aria-label="Histogram of accuracies from random guessing, centred near 25 percent"></svg>
+<div class="legend"><span style="--c:var(--accent)">24.5% (mixed test)</span><span style="--c:var(--warn)">28.8% (session held out)</span></div>
+<p id="simout"></p>
+<button class="go" id="again" type="button">Run again</button>
+</section>
+
+<section>
+<h2>What this does not show</h2>
+<ul>
+<li>It does not show that inner speech can’t be decoded, only that band power with logistic regression didn’t work for one person.</li>
+<li>One participant and 200 trials are small, and session 3 has only 40.</li>
+<li>The dataset’s authors note there is no guarantee participants did the mental task as instructed.</li>
+<li>The sanity check (telling conditions apart) shows the code works, but that difference is large and includes muscle activity. It says nothing about direction.</li>
+<li>Next steps worth trying: other participants, other features, and testing on a person the model never saw.</li>
+</ul>
+</section>
+
+<footer>Dataset: Nieto et al., OpenNeuro ds003626, CC BY 4.0. Built while learning, with AI assistance (Claude). Every script was run and checked against the dataset paper.</footer>
+</main>
+<script>
+var A=[
+{t:"Inner speech, sessions mixed",v:24.5,c:25,g:0,sh:"25.1%",p:"0.56",s:null,n:"Trials from all three sessions were shuffled together. A repeated 5-fold run scored 23.1% ± 5.8."},
+{t:"Inner speech, one session held out",v:28.8,c:25,g:0,sh:"25.4%",p:"0.18",s:[23.8,30.0,32.5],n:"Train on two sessions, test on the third. Session 3 has 40 trials, so its score is very noisy."},
+{t:"Arrow window (0–0.5 s), one session held out",v:28.3,c:25,g:0,sh:"25.7%",p:"0.78",s:[28.8,26.2,30.0],n:"The arrow is on screen. The shuffled mean and p-value come from the mixed-sessions test, where the real score was 23.0%."},
+{t:"Sanity check: which condition? (3 classes)",v:53.6,c:33.3,g:1,sh:"33.3%",p:"0.02",s:[61.7,49.2,50.0],n:"Pronounced, inner or visualized speech, one session held out. With 50 shuffles, 0.02 is the smallest p-value possible."}
+];
+var rows=document.getElementById("rows"),det=document.getElementById("detail");
+function show(i){
+ var a=A[i],bs=rows.children;
+ for(var k=0;k<bs.length;k++)bs[k].setAttribute("aria-pressed",k===i?"true":"false");
+ det.innerHTML="<p><strong>"+(a.g?"Well above chance.":"Not distinguishable from chance.")+"</strong> Real "+a.v+"%, shuffled labels "+a.sh+", p = "+a.p+".</p>"+(a.s?"<p>Per session: "+a.s.join("%, ")+"%.</p>":"")+"<p class=\"muted\">"+a.n+"</p>";
+}
+A.forEach(function(a,i){
+ var b=document.createElement("button");
+ b.className="row";b.type="button";b.setAttribute("aria-pressed","false");
+ b.innerHTML="<div class=\"top\"><span>"+a.t+"</span><strong>"+a.v+"%</strong></div><div class=\"track\"><div class=\"fill"+(a.g?" good":"")+"\" style=\"width:"+(a.v/70*100)+"%\"></div><div class=\"chance\" style=\"left:"+(a.c/70*100)+"%\"></div></div>";
+ b.onclick=function(){show(i)};
+ rows.appendChild(b);
+});
+show(1);
+function sim(){
+ var N=200,R=2000,lo=14,hi=38,nb=hi-lo+1,h=[],ge=0,r,i,k,a,mx=0;
+ for(i=0;i<nb;i++)h.push(0);
+ for(r=0;r<R;r++){k=0;for(i=0;i<N;i++)if(Math.random()<0.25)k++;
+  a=k/N*100;h[Math.min(nb-1,Math.max(0,Math.round(a)-lo))]++;if(a>=28.8)ge++;}
+ for(i=0;i<nb;i++)if(h[i]>mx)mx=h[i];
+ var w=600/nb,s="";
+ for(i=0;i<nb;i++){var bh=h[i]/mx*130;s+="<rect class=\"bar\" x=\""+(i*w+1)+"\" y=\""+(140-bh)+"\" width=\""+(w-2)+"\" height=\""+bh+"\"/>";}
+ function mark(v,c){var x=(v-lo+0.5)*w;return "<line x1=\""+x+"\" x2=\""+x+"\" y1=\"4\" y2=\"142\" stroke=\"var("+c+")\" stroke-width=\"3\"/>";}
+ s+=mark(24.5,"--accent")+mark(28.8,"--warn")+"<line x1=\"0\" x2=\"600\" y1=\"142\" y2=\"142\" stroke=\"var(--line)\"/>";
+ document.getElementById("hist").innerHTML=s;
+ document.getElementById("simout").textContent=Math.round(ge/R*100)+"% of the "+R.toLocaleString()+" random guessers scored 28.8% or higher. Landing there is not unusual by luck alone.";
+}
+document.getElementById("again").onclick=sim;sim();
+</script>
+</body>
+</html>
